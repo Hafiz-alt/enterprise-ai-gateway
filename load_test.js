@@ -1,28 +1,7 @@
-// =============================================================================
-// load_test.js — High-Concurrency k6 Load Testing Script for AI Gateway
-// =============================================================================
-//
-// Demonstrates ultra-low-latency semantic caching under high load:
-//   - Initial requests hit OpenAI (Cache MISS: ~500ms - 2000ms latency)
-//   - Subsequent requests hit in-memory Semantic Cache (Cache HIT: ~1ms - 15ms latency)
-//   - Tracks separate k6 Trend metrics: `cache_hit_duration` vs `cache_miss_duration`
-//
-// -----------------------------------------------------------------------------
-// HOW TO RUN:
-// -----------------------------------------------------------------------------
-//
-// 1. With Native k6 installed:
-//    k6 run load_test.js
-//
-// 2. With Docker (Zero installation required on Windows / Mac / Linux):
-//
-//    • Windows PowerShell:
-//      docker run --rm -i -v "${PWD}:/scripts" -e GATEWAY_URL="http://host.docker.internal:8080/v1/chat/completions" grafana/k6 run /scripts/load_test.js
-//
-//    • Linux (using host networking):
-//      docker run --rm -i --network=host -v "$PWD:/scripts" grafana/k6 run /scripts/load_test.js
-//
-// =============================================================================
+// Optional k6 stress-test example for an operator-controlled local gateway
+// that is explicitly configured with a mock upstream. Never use a paid API.
+// For the self-contained reproducible test, see scripts/benchmark.py.
+// Example: LOCAL_MOCK_ONLY=1 k6 run load_test.js
 
 import http from 'k6/http';
 import { check, sleep } from 'k6';
@@ -30,7 +9,7 @@ import { Trend, Counter, Rate } from 'k6/metrics';
 
 // ── 1. Custom Performance Metrics ───────────────────────────────────────────
 // These trends isolate Cache Hits from Cache Misses so you can report the
-// exact latency reduction (e.g. 1200ms -> 4ms = 99.6% latency drop).
+// observed local cache-hit and cache-miss latency distributions.
 export const cacheHitDuration = new Trend('cache_hit_duration', true);
 export const cacheMissDuration = new Trend('cache_miss_duration', true);
 export const cacheHitRate = new Rate('cache_hit_rate');
@@ -55,8 +34,7 @@ export const options = {
 };
 
 // ── 3. Prompt Pool for Semantic Cache Testing ───────────────────────────────
-// A pool of 5 diverse queries. The first 5 requests encounter a cache MISS;
-// all subsequent requests trigger fast semantic vector matches (HIT).
+// A pool of 5 diverse queries. Requests may MISS or HIT depending on similarity, timing and eviction.
 const PROMPT_POOL = [
   'Write a Python function to perform an in-place bubble sort algorithm.',
   'Explain quantum computing and quantum superposition in simple terms for beginners.',
@@ -66,7 +44,10 @@ const PROMPT_POOL = [
 ];
 
 // Target gateway endpoint (defaults to localhost:8080, overridable via GATEWAY_URL env var)
-const GATEWAY_URL = __ENV.GATEWAY_URL || 'http://localhost:8080/v1/chat/completions';
+const GATEWAY_URL = __ENV.GATEWAY_URL || 'http://127.0.0.1:8080/v1/chat/completions';
+if (__ENV.LOCAL_MOCK_ONLY !== '1' || !/^http:\/\/(localhost|127\.0\.0\.1|host\.docker\.internal):\d+\/v1\/chat\/completions$/.test(GATEWAY_URL)) {
+  throw new Error('Configure a local gateway with mock upstream and set LOCAL_MOCK_ONLY=1.');
+}
 
 export default function () {
   // Randomly pick a prompt from our pool
@@ -91,7 +72,6 @@ export default function () {
   const params = {
     headers: {
       'Content-Type': 'application/json',
-      'Authorization': 'Bearer sk-1234567890abcdef', // Proxy verifies or passes bearer token
     },
     timeout: '30s',
   };
@@ -100,7 +80,7 @@ export default function () {
   const res = http.post(GATEWAY_URL, payload, params);
 
   // Validate HTTP 200 response status
-  const isStatus200 = check(res, {
+  check(res, {
     'status is 200': (r) => r.status === 200,
     'response body non-empty': (r) => r.body && r.body.length > 0,
   });
