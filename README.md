@@ -2,9 +2,9 @@
 
 # ⚡ Enterprise AI Gateway (Rust)
 
-**Ultra-low-latency, asynchronous reverse proxy for LLMs featuring in-memory Semantic Vector Caching, Server-Sent Events (SSE) streaming, and OpenTelemetry distributed tracing to Langfuse.**
+**Asynchronous OpenAI-compatible LLM proxy with local semantic response caching, Server-Sent Events (SSE), and OpenTelemetry tracing.**
 
-[![Rust](https://img.shields.io/badge/Rust-1.80%2B-orange?logo=rust)](https://www.rust-lang.org/)
+[![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust)](https://www.rust-lang.org/)
 [![Axum](https://img.shields.io/badge/Axum-0.7-blue?logo=tokio)](https://github.com/tokio-rs/axum)
 [![Tokio](https://img.shields.io/badge/Tokio-Async-black?logo=tokio)](https://tokio.rs/)
 [![Moka](https://img.shields.io/badge/Moka-In--Memory_Cache-brightgreen)](https://github.com/moka-rs/moka)
@@ -16,168 +16,129 @@
 
 ---
 
-## 🚀 Key Features
+## What it demonstrates
 
-- **Blazing Fast In-Memory Semantic Caching:** Dual-store architecture pairing `moka` (for TTL & eviction) with a thread-safe cosine similarity vector scanner using local `AllMiniLML6V2` embeddings via ONNX Runtime. Drops repeated/similar prompt latency from **~1,400ms to <7ms (99.5% reduction)**.
-- **Full SSE Streaming Support:** Transparently proxies Server-Sent Events with `stream: true`. Replays cached entries as realistic word-by-word streaming responses (`10ms` inter-chunk delay) so client UIs render smoothly.
-- **Zero-Copy Stream Interception & Buffering:** On streaming cache misses, bytes are teed to the client in real-time while token deltas are buffered in background memory to synthesize canonical cached entries upon stream completion.
-- **OpenTelemetry & Langfuse Integration:** Fully instrumented with OTLP HTTP binary protobuf export to Langfuse. Automatically tracks:
-  - `cache.status`: `HIT` vs `MISS`
-  - `cache.similarity_score`: Cosine similarity on hits
-  - `llm.usage.prompt_tokens` & `llm.usage.completion_tokens`: Extracted from provider JSON & streaming chunks
-  - Sub-spans for ONNX vector generation and similarity scanning
-- **Immutable, Airgapped Production Docker Image:** Multi-stage Docker build pre-compiles dependencies and bakes the ONNX model weights directly into `/app/fastembed_cache`. Zero runtime downloads required from Hugging Face.
-- **Enterprise Security Compliance:** Runs under an unprivileged non-root user (`UID 10001`), handles `SIGTERM`/`SIGINT` graceful shutdown, and flushes pending OTel batches before terminating.
+- **Semantic response caching:** local AllMiniLML6V2 embeddings via FastEmbed/ONNX, cosine similarity, and an in-memory Moka cache with TTL and capacity settings. A hit can avoid forwarding the request to the LLM provider.
+- **Streaming:** proxies upstream Server-Sent Events and replays compatible cached text responses word by word (with a 10 ms inter-chunk delay).
+- **Observability:** OpenTelemetry spans record cache hit/miss, similarity, token usage where available, and embedding/search work; OTLP export can target Langfuse or a local collector.
+- **Deployment:** a multi-stage Dockerfile is designed to download the embedding model at build time, then run the gateway as non-root. Local Cargo execution is also supported.
 
----
-
-## 📐 Architecture Overview
+### Architecture
 
 ```
 Client (OpenAI SDK / curl)
-          │
-          ▼
-   Axum Router (:8080)
-          │
-    [Stream Mode Check]
-     ├── stream: false ──► [Semantic Cache Check] ──┬── HIT  ──► Return Cached JSON (X-Cache: HIT)
-     │                                              └── MISS ──► Forward Upstream ──► Cache ──► Return JSON
-     │
-     └── stream: true  ──► [Semantic Cache Check] ──┬── HIT  ──► Simulated Word-by-Word SSE Replay
-                                                    └── MISS ──► Upstream SSE Stream
-                                                                  ├─ Tee chunks to client
-                                                                  ├─ Buffer content deltas
-                                                                  └─ Cache synthetic JSON on [DONE]
+         │
+         ▼
+Axum /v1/chat/completions
+         │
+         ▼
+Local embedding → cosine similarity vector scan
+         │
+         ├─ HIT  → Moka cached JSON → JSON or SSE replay
+         │
+         └─ MISS → upstream LLM
+                      ├─ JSON response → cache
+                      └─ SSE → forward, buffer text → synthetic cached JSON
+
+OpenTelemetry spans → configurable OTLP exporter
 ```
 
----
+| Component | Implementation |
+|---|---|
+| HTTP and async runtime | Axum, Tokio, Reqwest |
+| Embedding and similarity | FastEmbed / ONNX, cosine similarity |
+| Response store | Moka async cache |
+| Telemetry | OpenTelemetry, tracing, Langfuse-compatible OTLP |
+| Packaging | Cargo and multi-stage Docker |
 
-## 🛠️ Tech Stack
+## Reproduce a local smoke test and latency sample
 
-| Component | Technology | Role |
-|---|---|---|
-| **Language** | Rust 2021 Edition | High performance, memory safety, zero-cost abstractions |
-| **HTTP Server** | Axum 0.7 + Tokio | Async non-blocking network I/O |
-| **HTTP Client** | Reqwest 0.12 (rustls-tls, stream) | Connection-pooled upstream forwarding |
-| **Local Embeddings** | FastEmbed 3 (AllMiniLML6V2) | In-process ONNX embeddings (384 dims, ~10ms CPU) |
-| **Cache Layer** | Moka 0.12 (future) + RwLock Vector Index | Dual-store TTL, eviction, and cosine similarity scan |
-| **Observability** | OpenTelemetry 0.27 + Langfuse | Distributed tracing and token usage accounting |
-| **Load Testing** | k6 | High-concurrency performance benchmarking |
+This uses the real gateway binary against a deterministic local HTTP fixture instead of a paid LLM provider. The runner configures a local telemetry sink and a dummy API key, checks response bodies and cache headers, and independently counts upstream completion calls. The first run may download public ONNX runtime/model dependencies.
 
----
-
-## ⚡ Quick Start
-
-### 1. Local Development (Cargo)
+Prerequisites: Rust/Cargo, Python 3.8+ (standard library only), and enough memory for the embedding model.
 
 ```bash
-# Clone the repository
 git clone https://github.com/Hafiz-alt/enterprise-ai-gateway.git
 cd enterprise-ai-gateway
 
-# Set environment variables
-export OPENAI_API_KEY="sk-..."
-export LANGFUSE_PUBLIC_KEY="pk-lf-..."
-export LANGFUSE_SECRET_KEY="sk-lf-..."
-export OTEL_EXPORTER_OTLP_ENDPOINT="https://cloud.langfuse.com/api/public/otel"
+cargo test --bin ai-gateway
+cargo build --release --bin ai-gateway
 
-# Run in release mode
-cargo run --release
+python3 scripts/benchmark.py --gateway target/release/ai-gateway --samples 30
 ```
 
-### 2. Docker (Production Container)
+On Windows PowerShell, use `python scripts/benchmark.py --gateway target/release/ai-gateway.exe --samples 30` after the same Cargo commands.
+
+The script launches and stops its own gateway and mock provider on loopback addresses. It verifies:
+
+1. Fresh request returns `X-Cache: MISS` with the expected JSON.
+2. Repeated prompts return `X-Cache: HIT` and the same completion.
+3. A cached completion can be replayed as SSE, ending with `[DONE]`.
+4. A distinct streaming request is forwarded upstream, then available as cached non-streaming JSON.
+5. Exactly two completion calls reached the mock for the entire run.
+
+It reports the first miss separately and p50/p95/min/max for repeated warm hits, in milliseconds, with the host environment and sample size. These are **sequential local fixture measurements**, not an external-provider latency reduction or a production concurrency claim. No artificial streaming delay is included in the non-streaming hit timings. Results vary with CPU, build mode, embedding model and cache size.
+
+The legacy `load_test.js` is a separate k6 stress-test example, not the source of verified results. Do not run it against a paid provider or a service you do not operate; the local Python runner is the recommended starting point.
+
+## Run the gateway
+
+For a manual test with a real provider, supply your own credentials (requests may incur charges). Keep API keys in environment variables, not source files. A local mock is preferable for evaluations.
 
 ```bash
-# Build the self-contained image (pre-downloads ONNX model weights)
-docker build -t enterprise-ai-gateway:latest .
+export OPENAI_API_KEY="your-api-key"
+export GATEWAY_HOST=127.0.0.1
+# Set the desired OTLP endpoint before running.
+export OTEL_EXPORTER_OTLP_ENDPOINT="http://127.0.0.1:4318"
+cargo run --release --bin ai-gateway
+```
 
-# Run the container as non-root user
-docker run -d \
-  --name ai-gateway \
-  -p 8080:8080 \
-  -e OPENAI_API_KEY="sk-..." \
-  -e LANGFUSE_PUBLIC_KEY="pk-lf-..." \
-  -e LANGFUSE_SECRET_KEY="sk-lf-..." \
+```bash
+curl http://127.0.0.1:8080/health
+
+curl -i http://127.0.0.1:8080/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"model":"gpt-4o","messages":[{"role":"user","content":"Hello!"}]}'
+
+curl -N -i http://127.0.0.1:8080/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"model":"gpt-4o","stream":true,"messages":[{"role":"user","content":"Hello!"}]}'
+```
+
+Docker image build (downloads dependencies/model at build time):
+
+```bash
+docker build -t enterprise-ai-gateway:latest .
+docker run --rm -p 127.0.0.1:8080:8080 \
+  -e OPENAI_API_KEY \
+  -e LANGFUSE_PUBLIC_KEY \
+  -e LANGFUSE_SECRET_KEY \
   enterprise-ai-gateway:latest
 ```
 
----
+## Configuration
 
-## 🧪 Testing the Endpoints
-
-### Standard Completion (Non-Streaming)
-```bash
-curl -i http://localhost:8080/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model": "gpt-4o",
-    "messages": [{"role": "user", "content": "Explain quantum computing in one sentence."}]
-  }'
-```
-*First request returns `X-Cache: MISS`. Repeating or asking a semantically equivalent query returns `X-Cache: HIT` instantly.*
-
-### Streaming Completion (SSE)
-```bash
-curl -N -i http://localhost:8080/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model": "gpt-4o",
-    "stream": true,
-    "messages": [{"role": "user", "content": "Write a Python bubble sort algorithm."}]
-  }'
-```
-
-### Health Check
-```bash
-curl http://localhost:8080/health
-# Output: {"cache_entries":2,"similarity_threshold":0.92,"status":"ok","vector_entries":2}
-```
-
----
-
-## 📊 Performance Benchmarking (k6)
-
-Run the included high-concurrency stress test (50 virtual users):
-
-```bash
-# Run with Docker (no local k6 required)
-docker run --rm -i \
-  -v "${PWD}:/scripts" \
-  -e GATEWAY_URL="http://host.docker.internal:8080/v1/chat/completions" \
-  grafana/k6 run /scripts/load_test.js
-```
-
-### Benchmark Results Under 50 VUs
-```text
-     ✓ status is 200
-     ✓ response body non-empty
-
-     checks.........................: 100.00% ✓ 4800      ✗ 0
-     cache_hit_rate.................: 99.90%
-   ✓ cache_hit_duration.............: avg=3.4ms   med=2.8ms   p(95)=6.2ms   max=28ms
-     cache_miss_duration............: avg=1120ms  med=1090ms  p(95)=1420ms  max=1600ms
-     http_req_failed................: 0.00%
-```
-
----
-
-## ⚙️ Configuration Reference
-
-| Environment Variable | Default | Description |
+| Variable | Default | Purpose |
 |---|---|---|
-| `OPENAI_API_KEY` | *(Required)* | OpenAI / upstream API key |
-| `UPSTREAM_URL` | `https://api.openai.com/v1/chat/completions` | Target LLM endpoint |
-| `GATEWAY_PORT` | `8080` | Port the gateway listens on |
-| `SIMILARITY_THRESHOLD` | `0.92` | Cosine similarity threshold for semantic cache hits |
-| `CACHE_MAX_CAPACITY` | `10000` | Max entries in Moka and Vector Index |
-| `CACHE_TTL_SECS` | `3600` | Cache time-to-live in seconds |
-| `LANGFUSE_PUBLIC_KEY` | — | Langfuse public key |
-| `LANGFUSE_SECRET_KEY` | — | Langfuse secret key |
-| `OTEL_EXPORTER_OTLP_ENDPOINT`| `https://cloud.langfuse.com/api/public/otel` | Langfuse OTLP ingest endpoint |
-| `FASTEMBED_CACHE_PATH` | `/app/fastembed_cache` | Path to pre-baked ONNX embedding model |
+| `OPENAI_API_KEY` | Required for cache misses | Upstream API key |
+| `UPSTREAM_URL` | OpenAI chat completions URL | Target provider endpoint |
+| `GATEWAY_HOST` | `0.0.0.0` | Listening address; set to `127.0.0.1` for local development |
+| `GATEWAY_PORT` | `8080` | Listen port |
+| `SIMILARITY_THRESHOLD` | `0.92` | Minimum cosine similarity |
+| `CACHE_MAX_CAPACITY` | `10000` | Moka cache capacity |
+| `CACHE_TTL_SECS` | `3600` | Moka cache TTL |
+| `FASTEMBED_CACHE_PATH` | FastEmbed default (Docker: `/app/fastembed_cache`) | Local embedding model files |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Langfuse cloud | Configure explicitly for local testing |
+| `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | — | Optional Langfuse credentials |
 
----
+## Prototype limitations
 
-## 📄 License
+This is a portfolio/engineering prototype, not a production-ready multi-tenant gateway:
 
-MIT License. Designed and built for high-performance production LLM workloads.
+- The cache key currently uses the last user message only. It does not isolate tenants, models, system prompts, conversation history or generation parameters. Never share this cache between users or use it with private or sensitive prompts. Similar prompts can also require different answers; matching embeddings does not prove answer equivalence.
+- The vector index is a linear scan; latency and memory use depend on cache size. Cache entries are local to a process and are not persisted across restarts.
+- SSE handling is aimed at basic text completions; it does not establish full OpenAI API compatibility.
+- There is no client authentication, authorization, rate limiting, or production security review. Telemetry export is configurable but may send metadata externally; use local fixtures or approved collectors.
+- Docker runtime model pre-baking is a deployment design, not a guarantee of audited air-gapped operation.
+
+Future work: scoped cache keys, safer streaming failure handling, authentication, benchmark baselines across cache sizes, and automated integration tests.
