@@ -15,7 +15,7 @@
 # ------------------------------------------------------------------------------
 # Stage 1: Build & Model Pre-Download
 # ------------------------------------------------------------------------------
-FROM rust:1.82-bookworm AS builder
+FROM rust:1.101-bookworm AS builder
 
 WORKDIR /build
 
@@ -26,13 +26,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # 1. Cache dependencies: Copy only manifests first
-COPY Cargo.toml Cargo.lock* ./
+COPY Cargo.toml Cargo.lock ./
 
 # 2. Stub out source tree and compile dependencies to cache them in Docker layer
 RUN mkdir -p src/bin && \
     echo "fn main() {}" > src/main.rs && \
     echo "fn main() {}" > src/bin/pre_download.rs && \
-    cargo build --release && \
+    cargo build --locked --release && \
     rm -rf src
 
 # 3. Copy real source code
@@ -44,7 +44,7 @@ ENV FASTEMBED_CACHE_PATH=/app/fastembed_cache \
 
 # 4. Build actual release binaries
 RUN touch src/main.rs src/bin/pre_download.rs && \
-    cargo build --release --bin ai-gateway --bin pre_download
+    cargo build --locked --release --bin ai-gateway --bin pre_download
 
 # 5. Pre-download the FastEmbed AllMiniLML6V2 ONNX model & tokenizer files
 RUN ./target/release/pre_download

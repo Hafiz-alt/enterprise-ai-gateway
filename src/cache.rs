@@ -26,7 +26,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use fastembed::{EmbeddingModel, TextEmbedding, TextInitOptions};
+use fastembed::{EmbeddingModel, TextEmbedding, InitOptions};
 use moka::future::Cache;
 use moka::notification::RemovalCause;
 
@@ -125,12 +125,15 @@ impl LlmCache {
             .ok()
             .map(PathBuf::from);
 
-        let mut init_options = TextInitOptions::new(EmbeddingModel::AllMiniLML6V2)
-            .with_show_download_progress(true);
+        let mut init_options = InitOptions {
+            model_name: EmbeddingModel::AllMiniLML6V2,
+            show_download_progress: true,
+            ..Default::default()
+        };
 
         if let Some(ref path) = cache_dir {
             tracing::info!(cache_path = %path.display(), "using pre-baked fastembed cache directory");
-            init_options = init_options.with_cache_dir(path.clone());
+            init_options.cache_dir = path.clone();
         }
 
         let model = TextEmbedding::try_new(init_options)?;
@@ -201,7 +204,7 @@ impl LlmCache {
             // Instrument with vector_generation_span to monitor ONNX model inference latency
             let query_vec = {
                 let _span = tracing::info_span!("vector_generation_span").entered();
-                let mut model_guard = model.lock().ok()?;
+                let model_guard = model.lock().ok()?;
                 let mut embeddings = model_guard.embed(vec![prompt_text], None).ok()?;
                 embeddings.pop()?
             };
@@ -277,7 +280,7 @@ impl LlmCache {
         // Generate embedding off-thread
         let embed_task = tokio::task::spawn_blocking(move || -> Result<Vec<f32>, String> {
             let _span = tracing::info_span!("vector_generation_span").entered();
-            let mut model_guard = model
+            let model_guard = model
                 .lock()
                 .map_err(|e| format!("model lock error: {e}"))?;
             let mut embeddings = model_guard

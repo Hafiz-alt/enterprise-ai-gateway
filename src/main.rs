@@ -155,7 +155,8 @@ async fn main() {
 
     // ── 4. Bind & serve with graceful shutdown ────────────────────────
     let port = listen_port();
-    let addr = format!("0.0.0.0:{port}");
+    let host = std::env::var("GATEWAY_HOST").unwrap_or_else(|_| "0.0.0.0".into());
+    let addr = format!("{host}:{port}");
 
     tracing::info!(%addr, "🚀 AI Gateway starting");
     tracing::info!(upstream = %upstream_url(), "proxying to upstream LLM provider");

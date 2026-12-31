@@ -10,7 +10,7 @@
 // =============================================================================
 
 use std::path::PathBuf;
-use fastembed::{EmbeddingModel, TextEmbedding, TextInitOptions};
+use fastembed::{EmbeddingModel, TextEmbedding, InitOptions};
 
 fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     println!("============================================================");
@@ -26,12 +26,15 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     std::fs::create_dir_all(&cache_dir)?;
 
-    let options = TextInitOptions::new(EmbeddingModel::AllMiniLML6V2)
-        .with_cache_dir(cache_dir.clone())
-        .with_show_download_progress(true);
+    let options = InitOptions {
+        model_name: EmbeddingModel::AllMiniLML6V2,
+        cache_dir: cache_dir.clone(),
+        show_download_progress: true,
+        ..Default::default()
+    };
 
     println!("⬇️  Downloading ONNX weights and tokenizer...");
-    let mut model = TextEmbedding::try_new(options)?;
+    let model = TextEmbedding::try_new(options)?;
 
     // Run a warmup inference to verify model integrity and compile ONNX graph
     println!("🧪 Verifying model inference on dummy input...");
