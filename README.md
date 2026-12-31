@@ -55,14 +55,14 @@ OpenTelemetry spans → configurable OTLP exporter
 
 This uses the real gateway binary against a deterministic local HTTP fixture instead of a paid LLM provider. The runner configures a local telemetry sink and a dummy API key, checks response bodies and cache headers, and independently counts upstream completion calls. The first run may download public ONNX runtime/model dependencies.
 
-Prerequisites: Rust/Cargo, Python 3.8+ (standard library only), and enough memory for the embedding model.
+Prerequisites: Rust/Cargo (tested with Rust 1.101.0), Python 3.8+ (standard library only), and enough memory for the embedding model.
 
 ```bash
 git clone https://github.com/Hafiz-alt/enterprise-ai-gateway.git
 cd enterprise-ai-gateway
 
-cargo test --bin ai-gateway
-cargo build --release --bin ai-gateway
+cargo test --locked --bins
+cargo build --locked --release --bin ai-gateway
 
 python3 scripts/benchmark.py --gateway target/release/ai-gateway --samples 30
 ```
@@ -79,7 +79,9 @@ The script launches and stops its own gateway and mock provider on loopback addr
 
 It reports the first miss separately and p50/p95/min/max for repeated warm hits, in milliseconds, with the host environment and sample size. These are **sequential local fixture measurements**, not an external-provider latency reduction or a production concurrency claim. No artificial streaming delay is included in the non-streaming hit timings. Results vary with CPU, build mode, embedding model and cache size.
 
-The legacy `load_test.js` is a separate k6 stress-test example, not the source of verified results. Do not run it against a paid provider or a service you do not operate; the local Python runner is the recommended starting point.
+**Verified local run (2026-12-31):** five Rust unit tests passed; the real gateway passed every HTTP/SSE/cache check in the local harness. On Linux x86-64, 9 logical CPUs, Rust 1.101.0 debug build and system ONNX Runtime 1.21.0, 30 warm-hit requests had p50 **6.264 ms** and p95 **18.337 ms**; exactly two requests reached the mock provider. See [run details and raw results](docs/local-benchmark.md), including the model-cache setup and environment. This is one local run, not a general claim or an optimized-release benchmark.
+
+The legacy `load_test.js` is a separate k6 stress-test example, not the source of verified results. It requires an explicit local-mock opt-in. Do not run it against a paid provider or a service you do not operate; the local Python runner is the recommended starting point.
 
 ## Run the gateway
 
@@ -90,7 +92,7 @@ export OPENAI_API_KEY="your-api-key"
 export GATEWAY_HOST=127.0.0.1
 # Set the desired OTLP endpoint before running.
 export OTEL_EXPORTER_OTLP_ENDPOINT="http://127.0.0.1:4318"
-cargo run --release --bin ai-gateway
+cargo run --locked --release --bin ai-gateway
 ```
 
 ```bash
